@@ -1,0 +1,299 @@
+use nih_plug::prelude::*;
+use nih_plug_egui::EguiState;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+mod editor;
+pub mod expander;
+
+use expander::{resonance_to_q, Expander, Listen, Settings, StereoMeter, MAX_DELAY_MS};
+
+/// How long the width meters average over, in seconds.
+const METER_SECONDS: f32 = 0.3;
+/// How many samples the filters keep a cutoff before following a turning knob.
+const BAND_UPDATE_SAMPLES: u32 = 16;
+
+/// What the audio thread hands to the editor.
+pub struct Shared {
+    /// The highest absolute sample of the input's and the output's L and R since the editor last
+    /// took them, as gains.
+    pub peaks_in: [AtomicF32; 2],
+    pub peaks_out: [AtomicF32; 2],
+    /// Side energy over mid energy, of the input and of the output.
+    pub width_in: AtomicF32,
+    pub width_out: AtomicF32,
+}
+
+pub struct ExpanderPlugin {
+    params: Arc<ExpanderParams>,
+    shared: Arc<Shared>,
+    /// Created in `initialize()`, once the sample rate is known.
+    expander: Option<Expander>,
+    meter_in: Option<StereoMeter>,
+    meter_out: Option<StereoMeter>,
+    /// A mono input is played on both sides before it's widened.
+    mono_input: bool,
+    band_countdown: u32,
+}
+
+#[derive(Params)]
+pub struct ExpanderParams {
+    #[persist = "editor-state"]
+    editor_state: Arc<EguiState>,
+
+    /// How loud the side built from the mid is, from 0 to 1.
+    #[id = "depth"]
+    pub depth: FloatParam,
+
+    /// The band of the mid that the new side is built from.
+    #[id = "high-pass"]
+    pub high_pass: FloatParam,
+    #[id = "low-pass"]
+    pub low_pass: FloatParam,
+
+    /// How much the band's edges ring, from 0 (Butterworth) to 1.
+    #[id = "resonance"]
+    pub resonance: FloatParam,
+
+    /// The new side's delay, in milliseconds.
+    #[id = "delay"]
+    pub delay: FloatParam,
+
+    /// How far the delay sweeps, from 0 to 1.
+    #[id = "delay-depth"]
+    pub delay_depth: FloatParam,
+
+    /// How much of the input's own side is kept, from 0 to 2.
+    #[id = "width"]
+    pub width: FloatParam,
+
+    #[id = "output"]
+    pub output: FloatParam,
+
+    /// What leaves the plugin: the result in stereo, its mono fold-down or its side.
+    #[id = "listen"]
+    pub listen: EnumParam<Listen>,
+}
+
+fn percent(name: &str, default: f32, max: f32) -> FloatParam {
+    FloatParam::new(name, default, FloatRange::Linear { min: 0.0, max })
+        .with_smoother(SmoothingStyle::Linear(30.0))
+        .with_unit("%")
+        .with_value_to_string(formatters::v2s_f32_percentage(1))
+        .with_string_to_value(formatters::s2v_f32_percentage())
+}
+
+fn frequency(name: &str, default: f32, min: f32, max: f32) -> FloatParam {
+    FloatParam::new(
+        name,
+        default,
+        FloatRange::Skewed { min, max, factor: FloatRange::skew_factor(-2.0) },
+    )
+    .with_smoother(SmoothingStyle::Logarithmic(30.0))
+    .with_value_to_string(formatters::v2s_f32_hz_then_khz(1))
+    .with_string_to_value(formatters::s2v_f32_hz_then_khz())
+}
+
+impl Default for ExpanderParams {
+    fn default() -> Self {
+        Self {
+            editor_state: EguiState::from_size(900, 540),
+            depth: percent("Depth", 0.5, 1.0),
+            high_pass: frequency("High Pass", 150.0, 20.0, 2000.0),
+            low_pass: frequency("Low Pass", 8000.0, 1000.0, 20_000.0),
+            resonance: percent("Resonance", 0.0, 1.0),
+            delay: FloatParam::new(
+                "Delay",
+                8.0,
+                FloatRange::Skewed { min: 0.5, max: MAX_DELAY_MS, factor: FloatRange::skew_factor(-1.0) },
+            )
+            .with_smoother(SmoothingStyle::Linear(100.0))
+            .with_step_size(0.1)
+            .with_unit(" ms"),
+            delay_depth: percent("Delay Depth", 0.0, 1.0),
+            width: percent("Width", 1.0, 2.0),
+            output: FloatParam::new(
+                "Output",
+                util::db_to_gain(0.0),
+                FloatRange::Skewed {
+                    min: util::db_to_gain(-24.0),
+                    max: util::db_to_gain(24.0),
+                    factor: FloatRange::gain_skew_factor(-24.0, 24.0),
+                },
+            )
+            .with_smoother(SmoothingStyle::Logarithmic(50.0))
+            .with_unit(" dB")
+            .with_value_to_string(formatters::v2s_f32_gain_to_db(2))
+            .with_string_to_value(formatters::s2v_f32_gain_to_db()),
+            listen: EnumParam::new("Listen", Listen::Stereo),
+        }
+    }
+}
+
+impl Default for ExpanderPlugin {
+    fn default() -> Self {
+        Self {
+            params: Arc::new(ExpanderParams::default()),
+            shared: Arc::new(Shared {
+                peaks_in: Default::default(),
+                peaks_out: Default::default(),
+                width_in: AtomicF32::new(0.0),
+                width_out: AtomicF32::new(0.0),
+            }),
+            expander: None,
+            meter_in: None,
+            meter_out: None,
+            mono_input: false,
+            band_countdown: 0,
+        }
+    }
+}
+
+/// Raises each shared peak to the meter's, so the editor never misses one between frames.
+fn publish_peaks(shared: &[AtomicF32; 2], meter: &mut StereoMeter) {
+    for (shared, peak) in shared.iter().zip(meter.take_peaks()) {
+        if peak > shared.load(Ordering::Relaxed) {
+            shared.store(peak, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Plugin for ExpanderPlugin {
+    const NAME: &'static str = "Open Stereo Expander";
+    const VENDOR: &'static str = "hamelatoire";
+    const URL: &'static str = "";
+    const EMAIL: &'static str = "";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
+
+    // Stereo, or a mono track turned stereo.
+    const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[
+        AudioIOLayout {
+            main_input_channels: NonZeroU32::new(2),
+            main_output_channels: NonZeroU32::new(2),
+            ..AudioIOLayout::const_default()
+        },
+        AudioIOLayout {
+            main_input_channels: NonZeroU32::new(1),
+            main_output_channels: NonZeroU32::new(2),
+            ..AudioIOLayout::const_default()
+        },
+    ];
+
+    type SysExMessage = ();
+    type BackgroundTask = ();
+
+    fn params(&self) -> Arc<dyn Params> {
+        self.params.clone()
+    }
+
+    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
+        editor::create(self.params.clone(), self.shared.clone())
+    }
+
+    fn initialize(
+        &mut self,
+        audio_io_layout: &AudioIOLayout,
+        buffer_config: &BufferConfig,
+        _context: &mut impl InitContext<Self>,
+    ) -> bool {
+        let sample_rate = buffer_config.sample_rate;
+        self.expander = Some(Expander::new(sample_rate));
+        self.meter_in = Some(StereoMeter::new(sample_rate, METER_SECONDS));
+        self.meter_out = Some(StereoMeter::new(sample_rate, METER_SECONDS));
+        self.mono_input = audio_io_layout.main_input_channels.map(NonZeroU32::get) == Some(1);
+        self.band_countdown = 0;
+        true
+    }
+
+    fn reset(&mut self) {
+        if let Some(expander) = self.expander.as_mut() {
+            expander.reset();
+        }
+        for meter in [self.meter_in.as_mut(), self.meter_out.as_mut()].into_iter().flatten() {
+            meter.reset();
+        }
+        self.band_countdown = 0;
+    }
+
+    fn process(
+        &mut self,
+        buffer: &mut Buffer,
+        _aux: &mut AuxiliaryBuffers,
+        _context: &mut impl ProcessContext<Self>,
+    ) -> ProcessStatus {
+        let (Some(expander), Some(meter_in), Some(meter_out)) =
+            (self.expander.as_mut(), self.meter_in.as_mut(), self.meter_out.as_mut())
+        else {
+            return ProcessStatus::Normal;
+        };
+        // Measuring only matters while someone can see the result.
+        let measure = self.params.editor_state.is_open();
+        let listen = self.params.listen.value();
+        let p = &self.params;
+
+        for mut samples in buffer.iter_samples() {
+            let high_pass = p.high_pass.smoothed.next();
+            let low_pass = p.low_pass.smoothed.next();
+            let resonance = p.resonance.smoothed.next();
+            if self.band_countdown == 0 {
+                expander.set_band(high_pass, low_pass, resonance_to_q(resonance));
+                self.band_countdown = BAND_UPDATE_SAMPLES;
+            }
+            self.band_countdown -= 1;
+            let settings = Settings {
+                depth: p.depth.smoothed.next(),
+                width: p.width.smoothed.next(),
+                delay_ms: p.delay.smoothed.next(),
+                delay_depth: p.delay_depth.smoothed.next(),
+            };
+            let gain = p.output.smoothed.next();
+
+            let Some(l) = samples.get_mut(0).copied() else {
+                continue;
+            };
+            let r = if self.mono_input { l } else { samples.get_mut(1).copied().unwrap_or(l) };
+            let (out_l, out_r) = expander.process(l, r, settings);
+            if measure {
+                meter_in.push(l, r);
+                meter_out.push(out_l * gain, out_r * gain);
+            }
+            let (out_l, out_r) = listen.apply(out_l, out_r);
+            for (channel, out) in [(0, out_l), (1, out_r)] {
+                if let Some(sample) = samples.get_mut(channel) {
+                    *sample = out * gain;
+                }
+            }
+        }
+
+        if measure {
+            publish_peaks(&self.shared.peaks_in, meter_in);
+            publish_peaks(&self.shared.peaks_out, meter_out);
+            self.shared.width_in.store(meter_in.width(), Ordering::Relaxed);
+            self.shared.width_out.store(meter_out.width(), Ordering::Relaxed);
+        }
+        ProcessStatus::Normal
+    }
+}
+
+impl ClapPlugin for ExpanderPlugin {
+    const CLAP_ID: &'static str = "com.hamelatoire.stereo-expander";
+    const CLAP_DESCRIPTION: Option<&'static str> =
+        Some("Widens a band of the mid into the side, without changing the mono fold-down");
+    const CLAP_MANUAL_URL: Option<&'static str> = None;
+    const CLAP_SUPPORT_URL: Option<&'static str> = None;
+    const CLAP_FEATURES: &'static [ClapFeature] = &[
+        ClapFeature::AudioEffect,
+        ClapFeature::Stereo,
+        ClapFeature::Mono,
+        ClapFeature::Utility,
+    ];
+}
+
+impl Vst3Plugin for ExpanderPlugin {
+    const VST3_CLASS_ID: [u8; 16] = *b"HamelatoireStrEx";
+    const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] =
+        &[Vst3SubCategory::Fx, Vst3SubCategory::Spatial];
+}
+
+nih_export_clap!(ExpanderPlugin);
+nih_export_vst3!(ExpanderPlugin);

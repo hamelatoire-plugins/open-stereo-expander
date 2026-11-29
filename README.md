@@ -1,0 +1,129 @@
+# Open Stereo Expander
+
+A stereo expander plugin, in VST3 and CLAP formats (plus Audio Unit on macOS), written in Rust
+with [nih-plug](https://github.com/robbert-vdh/nih-plug) and egui. It widens a band of the mid
+into the side, so it works on mono sources too, and it never changes the mono fold-down.
+
+<img src="docs/screenshots/plugin.png" alt="The expander's knobs, the band it widens, and the level and width meters before and after" width="720">
+
+- **Depth** of the side it adds, built from a **band** of the mid between a **high pass** and a
+  **low pass** (20 Hz to 20 kHz), with **resonance** at the band's edges. Drag the band's edges
+  in the graph to move them, and drag between them to change the depth.
+- **Delay** from 0.5 to 30 ms, and **delay depth**: a slow sweep that keeps the result from
+  sounding static.
+- **Width** from 0% (mono) to 200% for the input's own side, so it can also narrow.
+- **Mono-compatible:** the added side cancels in mono, so `(L+R)/2` is exactly the input's.
+- **Listen** to the result in stereo, as mono to check the fold-down, or to the side alone, with
+  an **output** gain of ±24 dB.
+- Peak meters for the input and the output, with the highest level so far, and a **width** meter
+  (side energy over mid energy) before and after.
+- Takes a stereo or a mono input, with a stereo output.
+- Drag the corner to resize the window. Drag a knob up or down to turn it, hold Shift for fine
+  steps, and double-click to reset it.
+
+## How it works
+
+`src/expander.rs` runs on the audio thread. `Expander` splits the input into mid and side, runs
+the mid through a high-pass and a low-pass state-variable filter and a delay line, and adds the
+result to the side, scaled by the depth: the left channel gets it added and the right gets it
+taken away. The two channels get complementary comb filters and sound wider, while their sum is
+untouched. `StereoMeter` keeps the peaks and the width. `Listen` picks what the plugin plays.
+`src/editor.rs` draws the knobs, the band graph and the meters. Measuring only happens while the
+plugin window is open, and every buffer is allocated before playback starts, so the audio thread
+never allocates.
+
+Decisions behind the design, and the alternatives that were turned down, are recorded in
+[`docs/adr/`](docs/adr). Check there before changing how something works. An ADR marked
+`proposed` isn't built on `main` yet.
+
+## Building
+
+```sh
+cargo xtask bundle stereo_expander --release
+```
+
+This writes `target/bundled/StereoExpander.vst3` and `StereoExpander.clap`. On Windows, copy them to
+`C:\Program Files\Common Files\VST3` and `C:\Program Files\Common Files\CLAP`, or use the
+installer below.
+
+Every push to `main` and every pull request is built for Windows, Linux and macOS (universal:
+Apple Silicon and Intel) by `.github/workflows/build.yml`. The bundles are attached to each run
+as artifacts. A pull request that only changes the website or documentation (`site/`, `docs/`,
+`.claude/`, `.github/workflows/pages.yml` or any `.md` file) skips the build steps, so its
+required checks pass at once.
+
+The macOS build also has `StereoExpander.component`, an Audio Unit for Logic, GarageBand and other
+hosts that only load Audio Units. It's the CLAP wrapped with
+[clap-wrapper](https://github.com/free-audio/clap-wrapper), with the CLAP inside it, so it works
+on its own. To build it on a Mac, run `./au/build.sh` after
+`cargo xtask bundle-universal stereo_expander --release`. CI checks it with Apple's `auval`.
+
+The macOS builds aren't signed, so macOS blocks them at first. After copying them to
+`~/Library/Audio/Plug-Ins/VST3`, `~/Library/Audio/Plug-Ins/CLAP` and
+`~/Library/Audio/Plug-Ins/Components`, clear the quarantine flag with
+`xattr -dr com.apple.quarantine` on each bundle.
+
+There's also a standalone app:
+
+```sh
+cargo run --release --bin stereo-expander-standalone -- --input-device ""
+```
+
+An empty `--input-device` lists the available inputs. Pass one of the names to widen it. If
+WASAPI complains about the buffer size, pass `--sample-rate` and `--period-size` to match the
+interface, such as `--sample-rate 44100 --period-size 1024`.
+
+### Installing on Windows with the wizard
+
+Download `open-stereo-expander-<version>-windows-setup.exe` from the
+[latest release](https://github.com/hamelatoire-plugins/open-stereo-expander/releases/latest) and run it.
+It asks for administrator rights, then has a checkbox for each format: VST3 goes to
+`C:\Program Files\Common Files\VST3` and CLAP to `C:\Program Files\Common Files\CLAP`. Run it
+again to update. The installer isn't signed, so SmartScreen may warn about it. Choose
+"More info", then "Run anyway".
+
+To build the installer yourself, install [Inno Setup](https://jrsoftware.org/isinfo.php) 6,
+bundle the plugin, then run `installer/windows/build.ps1`:
+
+```powershell
+cargo xtask bundle stereo_expander --release
+./installer/windows/build.ps1
+```
+
+It writes the installer to `target/installer/`.
+
+## Tests
+
+```sh
+cargo test --lib
+```
+
+The tests feed synthetic signals to the expander and check that the mono sum is untouched at any
+setting, that no depth and full width pass the input through, that a mono tone in the band comes
+out wide and one outside it stays mono, and that the depth scales the added side. They also check
+the filters, the delay line, the listen modes and the width meter.
+
+## Releases
+
+To publish a [release](https://github.com/hamelatoire-plugins/open-stereo-expander/releases), add a label
+to the pull request before merging it:
+
+| Label           | Example         |
+| --------------- | --------------- |
+| `release:patch` | 0.1.4 → 0.1.5   |
+| `release:minor` | 0.1.4 → 0.2.0   |
+| `release:major` | 0.1.4 → 1.0.0   |
+
+A merge without one of these labels publishes nothing. The release has the VST3 and CLAP
+bundles for Windows, Linux and macOS attached, the Audio Unit in the macOS zip, and the Windows
+installer. To publish a specific version, push a tag such as `v0.2.0`. See
+[ADR 0007](docs/adr/0007-release-label-on-the-pull-request.md).
+
+After a release, run `/update-website` in Claude Code. The skill in
+`.claude/skills/update-website/` compares the site in `site/` with what the release contains,
+then opens a pull request for whatever is out of date.
+
+## Licence
+
+GPL-3.0-or-later; see `COPYING`. nih-plug's VST3 bindings are GPLv3, so a VST3 build has to be
+GPL-compatible.
