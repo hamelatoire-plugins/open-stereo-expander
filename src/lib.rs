@@ -1,5 +1,5 @@
-use nih_plug::prelude::*;
-use nih_plug_egui::EguiState;
+use nice_plug::prelude::*;
+use nice_plug_egui::EguiEditorState;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -26,8 +26,9 @@ pub struct Shared {
 
 pub struct ExpanderPlugin {
     params: Arc<ExpanderParams>,
+    editor_state: Arc<EguiEditorState>,
     shared: Arc<Shared>,
-    /// Created in `initialize()`, once the sample rate is known.
+    /// Created in `activate()`, once the sample rate is known.
     expander: Option<Expander>,
     meter_in: Option<StereoMeter>,
     meter_out: Option<StereoMeter>,
@@ -38,9 +39,6 @@ pub struct ExpanderPlugin {
 
 #[derive(Params)]
 pub struct ExpanderParams {
-    #[persist = "editor-state"]
-    editor_state: Arc<EguiState>,
-
     /// How loud the side built from the mid is, from 0 to 1.
     #[id = "depth"]
     pub depth: FloatParam,
@@ -97,7 +95,6 @@ fn frequency(name: &str, default: f32, min: f32, max: f32) -> FloatParam {
 impl Default for ExpanderParams {
     fn default() -> Self {
         Self {
-            editor_state: EguiState::from_size(900, 540),
             depth: percent("Depth", 0.5, 1.0),
             high_pass: frequency("High Pass", 150.0, 20.0, 2000.0),
             low_pass: frequency("Low Pass", 8000.0, 1000.0, 20_000.0),
@@ -134,6 +131,7 @@ impl Default for ExpanderPlugin {
     fn default() -> Self {
         Self {
             params: Arc::new(ExpanderParams::default()),
+            editor_state: editor::default_state(),
             shared: Arc::new(Shared {
                 peaks_in: Default::default(),
                 peaks_out: Default::default(),
@@ -179,6 +177,7 @@ impl Plugin for ExpanderPlugin {
         },
     ];
 
+    type Editor = editor::Editor;
     type SysExMessage = ();
     type BackgroundTask = ();
 
@@ -186,15 +185,15 @@ impl Plugin for ExpanderPlugin {
         self.params.clone()
     }
 
-    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
-        editor::create(self.params.clone(), self.shared.clone())
+    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
+        editor::create(self.editor_state.clone(), self.params.clone(), self.shared.clone())
     }
 
-    fn initialize(
+    fn activate(
         &mut self,
         audio_io_layout: &AudioIOLayout,
         buffer_config: &BufferConfig,
-        _context: &mut impl InitContext<Self>,
+        _context: &mut impl ActivateContext<Self>,
     ) -> bool {
         let sample_rate = buffer_config.sample_rate;
         self.expander = Some(Expander::new(sample_rate));
@@ -227,7 +226,7 @@ impl Plugin for ExpanderPlugin {
             return ProcessStatus::Normal;
         };
         // Measuring only matters while someone can see the result.
-        let measure = self.params.editor_state.is_open();
+        let measure = self.editor_state.is_open();
         let listen = self.params.listen.value();
         let p = &self.params;
 
@@ -295,5 +294,5 @@ impl Vst3Plugin for ExpanderPlugin {
         &[Vst3SubCategory::Fx, Vst3SubCategory::Spatial];
 }
 
-nih_export_clap!(ExpanderPlugin);
-nih_export_vst3!(ExpanderPlugin);
+nice_export_clap!(ExpanderPlugin);
+nice_export_vst3!(ExpanderPlugin);

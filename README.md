@@ -1,7 +1,7 @@
 # Open Stereo Expander
 
 A stereo expander plugin, in VST3 and CLAP formats (plus Audio Unit on macOS), written in Rust
-with [nih-plug](https://github.com/robbert-vdh/nih-plug) and egui. It widens a band of the mid
+with [nice-plug](https://codeberg.org/RustAudio/nice-plug) and egui. It widens a band of the mid
 into the side, so it works on mono sources too, and it never changes the mono fold-down.
 
 <img src="docs/screenshots/plugin.png" alt="The expander's knobs, the band it widens, and the level and width meters before and after" width="720">
@@ -125,5 +125,4 @@ then opens a pull request for whatever is out of date.
 
 ## Licence
 
-GPL-3.0-or-later; see `COPYING`. nih-plug's VST3 bindings are GPLv3, so a VST3 build has to be
-GPL-compatible.
+GPL-3.0-or-later; see `COPYING`.

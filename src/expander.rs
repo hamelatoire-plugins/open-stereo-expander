@@ -2,7 +2,7 @@
 //! and the meters. Everything allocates in `new()`, so the per-sample paths are safe on the
 //! audio thread.
 
-use nih_plug::prelude::Enum;
+use nice_plug::prelude::Enum;
 use std::f32::consts::{PI, TAU};
 
 /// Energy below this counts as silence, so the width never divides by zero.
