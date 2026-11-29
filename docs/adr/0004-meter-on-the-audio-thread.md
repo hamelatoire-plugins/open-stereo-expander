@@ -8,7 +8,7 @@ The peaks of the input's and the output's left and right, and the width (side en
 
 Measuring only matters while someone can see it, so it only happens while the window is open. The processing itself always runs.
 
-It stays real-time safe because the delay line and the meters are allocated when the sample rate is set, and nih-plug's `assert_process_allocs` fails debug builds that allocate during `process`.
+It stays real-time safe because the delay line and the meters are allocated when the sample rate is set, and nice-plug's `assert_process_allocs` fails debug builds that allocate during `process`.
 
 ## Consequences
 

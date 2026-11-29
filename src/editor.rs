@@ -1,10 +1,13 @@
 use crate::expander::{band_gain, resonance_to_q, Listen, MOD_RANGE};
 use crate::{ExpanderParams, Shared};
-use nih_plug::prelude::*;
-use nih_plug_egui::egui::{
+use nice_plug::{context::gui::GuiContext, editor::dpi::LogicalSize, prelude::*};
+use egui::{
     self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Vec2,
 };
-use nih_plug_egui::{create_egui_editor, resizable_window::ResizableWindow};
+use nice_plug_egui::{
+    create_egui_editor, resizable_window::ResizableWindow, EguiEditor, EguiEditorState,
+    EguiNiceSettings, NiceEguiApp, RepaintNotifier,
+};
 use std::f32::consts::PI;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -68,48 +71,96 @@ impl State {
     }
 }
 
-pub fn create(params: Arc<ExpanderParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor>> {
-    let egui_state = params.editor_state.clone();
+const WINDOW_SIZE: LogicalSize<f32> = LogicalSize::new(900.0, 540.0);
+const MIN_SIZE: LogicalSize<f32> = LogicalSize::new(760.0, 460.0);
+
+pub type Editor = EguiEditor<ExpanderEditor>;
+
+pub fn default_state() -> Arc<EguiEditorState> {
+    EguiEditorState::from_size(WINDOW_SIZE, 1.0)
+}
+
+pub fn create(
+    editor_state: Arc<EguiEditorState>,
+    params: Arc<ExpanderParams>,
+    shared: Arc<Shared>,
+) -> Option<Editor> {
     create_egui_editor(
-        params.editor_state.clone(),
-        State::default(),
-        |ctx, _| {
-            let mut style = (*ctx.style()).clone();
-            style.visuals = egui::Visuals::dark();
-            style.visuals.panel_fill = BACKGROUND;
-            style.visuals.selection.bg_fill = ACCENT.gamma_multiply(0.6);
-            ctx.set_style(style);
-        },
-        move |ctx, setter, state| {
-            ctx.request_repaint();
-            let dt = ctx.input(|i| i.stable_dt).min(0.1);
-            state.update(&shared, dt);
-
-            ResizableWindow::new("resize")
-                .min_size(Vec2::new(760.0, 460.0))
-                .show(ctx, &egui_state, |ui| {
-                    egui::Frame::default().inner_margin(10.0).show(ui, |ui| {
-                        top_bar(ui, setter, &params, state);
-                        ui.add_space(6.0);
-                        knobs(ui, setter, &params);
-                        ui.add_space(8.0);
-
-                        let full = ui.available_rect_before_wrap();
-                        ui.allocate_rect(full, Sense::hover());
-                        let meters_rect = Rect::from_min_max(
-                            Pos2::new(full.right() - METERS_WIDTH, full.top()),
-                            full.max,
-                        );
-                        let graph_rect = Rect::from_min_max(
-                            full.min,
-                            Pos2::new(meters_rect.left() - 10.0, full.bottom()),
-                        );
-                        band_graph(ui, setter, graph_rect, &params);
-                        meters(ui, meters_rect, state);
-                    });
-                });
+        editor_state,
+        RepaintNotifier::new(),
+        EguiNiceSettings::new().with_resize_hint(ResizeHint::resizable().with_min_logical_size(MIN_SIZE)),
+        ExpanderEditor {
+            params,
+            shared,
+            gui: None,
+            state: State::default(),
         },
     )
+}
+
+pub struct ExpanderEditor {
+    params: Arc<ExpanderParams>,
+    shared: Arc<Shared>,
+    /// Only set while the window is open.
+    gui: Option<GuiContext>,
+    state: State,
+}
+
+impl NiceEguiApp for ExpanderEditor {
+    fn build(
+        &mut self,
+        ctx: egui::Context,
+        gui: GuiContext,
+        _frame: &mut nice_plug_egui::Frame,
+    ) -> Result<(), nice_plug_egui::baseview::HandlerError> {
+        let mut style = (*ctx.global_style()).clone();
+        style.visuals = egui::Visuals::dark();
+        style.visuals.panel_fill = BACKGROUND;
+        style.visuals.selection.bg_fill = ACCENT.gamma_multiply(0.6);
+        ctx.set_global_style(style);
+        self.gui = Some(gui);
+        Ok(())
+    }
+
+    fn editor_closed(&mut self) {
+        self.gui = None;
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut nice_plug_egui::Frame) {
+        let Some(gui) = self.gui.as_ref() else {
+            return;
+        };
+        let setter = &gui.param_setter();
+        let (params, shared, state) = (&*self.params, &*self.shared, &mut self.state);
+
+        ui.ctx().request_repaint();
+        let dt = ui.input(|i| i.stable_dt).min(0.1);
+        state.update(&shared, dt);
+
+        ResizableWindow::new("resize")
+            .min_size(Vec2::new(MIN_SIZE.width, MIN_SIZE.height))
+            .show(ui, |ui| {
+                egui::Frame::default().inner_margin(10.0).show(ui, |ui| {
+                    top_bar(ui, setter, &params, state);
+                    ui.add_space(6.0);
+                    knobs(ui, setter, &params);
+                    ui.add_space(8.0);
+
+                    let full = ui.available_rect_before_wrap();
+                    ui.allocate_rect(full, Sense::hover());
+                    let meters_rect = Rect::from_min_max(
+                        Pos2::new(full.right() - METERS_WIDTH, full.top()),
+                        full.max,
+                    );
+                    let graph_rect = Rect::from_min_max(
+                        full.min,
+                        Pos2::new(meters_rect.left() - 10.0, full.bottom()),
+                    );
+                    band_graph(ui, setter, graph_rect, &params);
+                    meters(ui, meters_rect, state);
+                });
+            });
+    }
 }
 
 fn set<P: Param>(setter: &ParamSetter, param: &P, value: P::Plain) {
@@ -195,7 +246,7 @@ fn knobs(ui: &mut egui::Ui, setter: &ParamSetter, params: &ExpanderParams) {
 /// steps), double-click to reset it.
 fn knob(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, label: &str, area: Rect) {
     let knob_rect = Rect::from_min_size(area.min, Vec2::splat(area.height()));
-    let id = ui.id().with(label);
+    let id = ui.scope_id().with(label);
     let response = ui.interact(knob_rect, id, Sense::click_and_drag());
 
     if response.double_clicked() {
@@ -332,7 +383,7 @@ fn band_graph(ui: &mut egui::Ui, setter: &ParamSetter, rect: Rect, params: &Expa
     for (param, hz, name) in [(&params.high_pass, high_pass, "HP"), (&params.low_pass, low_pass, "LP")] {
         let x = x_for(hz);
         let handle = Rect::from_center_size(Pos2::new(x, plot.center().y), Vec2::new(14.0, plot.height()));
-        let response = ui.interact(handle, ui.id().with(("edge", name)), Sense::click_and_drag());
+        let response = ui.interact(handle, ui.scope_id().with(("edge", name)), Sense::click_and_drag());
         if response.drag_started() {
             setter.begin_set_parameter(param);
         }
@@ -371,7 +422,7 @@ fn band_graph(ui: &mut egui::Ui, setter: &ParamSetter, rect: Rect, params: &Expa
     let (left, right) = (x_for(high_pass) + 8.0, x_for(low_pass) - 8.0);
     if right > left {
         let body = Rect::from_min_max(Pos2::new(left, plot.top()), Pos2::new(right, plot.bottom()));
-        let id = ui.id().with("depth-drag");
+        let id = ui.scope_id().with("depth-drag");
         let response = ui.interact(body, id, Sense::click_and_drag());
         let param = &params.depth;
         if response.drag_started() {
@@ -470,7 +521,7 @@ fn meters(ui: &mut egui::Ui, rect: Rect, state: &mut State) {
                 Pos2::new(bar.center().x, inner.bottom() - 10.0),
                 Vec2::new(bar_width + gap, 20.0),
             );
-            let response = ui.interact(max_rect, ui.id().with(("max", i)), Sense::click());
+            let response = ui.interact(max_rect, ui.scope_id().with(("max", i)), Sense::click());
             painter.text(
                 max_rect.center(),
                 Align2::CENTER_CENTER,
