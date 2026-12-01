@@ -15,6 +15,9 @@ into the side, so it works on mono sources too, and it never changes the mono fo
 - **Mono-compatible:** the added side cancels in mono, so `(L+R)/2` is exactly the input's.
 - **Listen** to the result in stereo, as mono to check the fold-down, or to the side alone, with
   an **output** gain of ±24 dB.
+- **Factory presets**, from Gentle Spread and Mono-Safe Lift (only widens above 600 Hz) to Haas
+  Spread, Wide Pads and Extra Wide. They leave the output and listen mode where they are, and
+  the menu shows a preset's name until a knob moves.
 - Peak meters for the input and the output, with the highest level so far, and a **width** meter
   (side energy over mid energy) before and after.
 - Takes a stereo or a mono input, with a stereo output.
@@ -101,7 +104,8 @@ cargo test --lib
 The tests feed synthetic signals to the expander and check that the mono sum is untouched at any
 setting, that no depth and full width pass the input through, that a mono tone in the band comes
 out wide and one outside it stays mono, and that the depth scales the added side. They also check
-the filters, the delay line, the listen modes and the width meter.
+the filters, the delay line, the listen modes and the width meter, and that every preset names
+real parameters in range, is recognised once applied, and leaves the mono sum untouched.
 
 ## Releases
 
