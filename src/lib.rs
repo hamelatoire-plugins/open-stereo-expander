@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 mod editor;
 pub mod expander;
+pub mod presets;
 
 use expander::{resonance_to_q, Expander, Listen, Settings, StereoMeter, MAX_DELAY_MS};
 
@@ -296,3 +297,99 @@ impl Vst3Plugin for ExpanderPlugin {
 
 nice_export_clap!(ExpanderPlugin);
 nice_export_vst3!(ExpanderPlugin);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::presets::{current, PRESETS};
+
+    /// Sets a parameter the way a host does.
+    fn set_plain<P: Param>(param: &P, value: P::Plain) {
+        // SAFETY: the parameter outlives the call, and nothing else reads it meanwhile.
+        unsafe { param.as_ptr()._internal_set_normalized_value(param.preview_normalized(value)) };
+    }
+
+    fn apply(params: &ExpanderParams, preset: &presets::Preset) {
+        for (id, ptr, _) in params.param_map() {
+            // SAFETY: `params` outlives the loop.
+            unsafe {
+                if let Some(t) = preset.target(&id, ptr) {
+                    ptr._internal_set_normalized_value(t);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn presets_name_real_parameters_in_range() {
+        let params = ExpanderParams::default();
+        let map = params.param_map();
+        let names: Vec<_> = PRESETS.iter().map(|p| p.name).collect();
+        let unique: std::collections::BTreeSet<_> = names.iter().collect();
+        assert_eq!(names.len(), unique.len());
+        for preset in &PRESETS {
+            for &(id, plain) in preset.values {
+                let (_, ptr, _) = map
+                    .iter()
+                    .find(|(i, _, _)| i == id)
+                    .unwrap_or_else(|| panic!("{}: no parameter {id}", preset.name));
+                let back = unsafe { ptr.preview_plain(ptr.preview_normalized(plain)) };
+                assert!(
+                    (back - plain).abs() <= plain.abs() * 1e-3 + 1e-3,
+                    "{}: {id} = {plain} comes back as {back}",
+                    preset.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_applied_preset_is_recognised_until_a_knob_moves() {
+        let params = ExpanderParams::default();
+        assert!(current(&params).is_none());
+        for preset in &PRESETS {
+            apply(&params, preset);
+            assert_eq!(current(&params).map(|p| p.name), Some(preset.name));
+            // The output and listen mode don't count.
+            set_plain(&params.output, util::db_to_gain(-6.0));
+            set_plain(&params.listen, Listen::Mono);
+            assert_eq!(current(&params).map(|p| p.name), Some(preset.name));
+        }
+        set_plain(&params.depth, 0.33);
+        assert!(current(&params).is_none());
+    }
+
+    #[test]
+    fn every_preset_keeps_the_mono_sum_and_stays_finite() {
+        const SR: f32 = 48_000.0;
+        for preset in &PRESETS {
+            let params = ExpanderParams::default();
+            apply(&params, preset);
+            let mut e = Expander::new(SR);
+            e.set_band(
+                params.high_pass.value(),
+                params.low_pass.value(),
+                resonance_to_q(params.resonance.value()),
+            );
+            let s = Settings {
+                depth: params.depth.value(),
+                width: params.width.value(),
+                delay_ms: params.delay.value(),
+                delay_depth: params.delay_depth.value(),
+            };
+            let mut seed = 1u32;
+            let mut side = 0.0f32;
+            for i in 0..SR as usize {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5;
+                let tone = (std::f32::consts::TAU * 440.0 * i as f32 / SR).sin();
+                let (l, r) = (0.5 * tone + noise, 0.5 * tone - 0.3 * noise);
+                let (ol, or) = e.process(l, r, s);
+                assert!(ol.is_finite() && or.is_finite(), "{}", preset.name);
+                assert!(((ol + or) - (l + r)).abs() < 1e-4, "{}: mono sum moved at {i}", preset.name);
+                side += (ol - or).abs();
+            }
+            assert!(side > 0.0, "{}", preset.name);
+        }
+    }
+}

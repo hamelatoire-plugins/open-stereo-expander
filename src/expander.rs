@@ -367,7 +367,7 @@ mod tests {
         assert!(run(100.0, false) > 0.98 && run(10_000.0, false) < 0.02);
         assert!(run(10_000.0, true) > 0.98 && run(100.0, true) < 0.02);
         // Butterworth: 3 dB down at the cutoff.
-        assert!((run(1000.0, false) - 0.7071).abs() < 0.01);
+        assert!((run(1000.0, false) - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.01);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use crate::expander::{band_gain, resonance_to_q, Listen, MOD_RANGE};
+use crate::presets::{current, PRESETS};
 use crate::{ExpanderParams, Shared};
 use nice_plug::{context::gui::GuiContext, editor::dpi::LogicalSize, prelude::*};
 use egui::{
@@ -135,15 +136,15 @@ impl NiceEguiApp for ExpanderEditor {
 
         ui.ctx().request_repaint();
         let dt = ui.input(|i| i.stable_dt).min(0.1);
-        state.update(&shared, dt);
+        state.update(shared, dt);
 
         ResizableWindow::new("resize")
             .min_size(Vec2::new(MIN_SIZE.width, MIN_SIZE.height))
             .show(ui, |ui| {
                 egui::Frame::default().inner_margin(10.0).show(ui, |ui| {
-                    top_bar(ui, setter, &params, state);
+                    top_bar(ui, gui, setter, params, state);
                     ui.add_space(6.0);
-                    knobs(ui, setter, &params);
+                    knobs(ui, setter, params);
                     ui.add_space(8.0);
 
                     let full = ui.available_rect_before_wrap();
@@ -156,7 +157,7 @@ impl NiceEguiApp for ExpanderEditor {
                         full.min,
                         Pos2::new(meters_rect.left() - 10.0, full.bottom()),
                     );
-                    band_graph(ui, setter, graph_rect, &params);
+                    band_graph(ui, setter, graph_rect, params);
                     meters(ui, meters_rect, state);
                 });
             });
@@ -169,7 +170,7 @@ fn set<P: Param>(setter: &ParamSetter, param: &P, value: P::Plain) {
     setter.end_set_parameter(param);
 }
 
-fn top_bar(ui: &mut egui::Ui, setter: &ParamSetter, params: &ExpanderParams, state: &mut State) {
+fn top_bar(ui: &mut egui::Ui, gui: &GuiContext, setter: &ParamSetter, params: &ExpanderParams, state: &mut State) {
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("OPEN STEREO EXPANDER")
@@ -178,6 +179,20 @@ fn top_bar(ui: &mut egui::Ui, setter: &ParamSetter, params: &ExpanderParams, sta
                 .color(Color32::from_gray(225)),
         );
         ui.add_space(16.0);
+        ui.label(RichText::new("PRESET").color(LABEL));
+        let selected = current(params);
+        egui::ComboBox::from_id_salt("preset")
+            .width(150.0)
+            .selected_text(selected.map_or("Custom", |p| p.name))
+            .show_ui(ui, |ui| {
+                for preset in &PRESETS {
+                    let is = selected.is_some_and(|p| p.name == preset.name);
+                    if ui.selectable_label(is, preset.name).on_hover_text(preset.description).clicked() {
+                        preset.apply(params, gui);
+                    }
+                }
+            });
+        ui.add_space(12.0);
         if ui
             .button("⟲ Reset")
             .on_hover_text("Clears the highest levels")
