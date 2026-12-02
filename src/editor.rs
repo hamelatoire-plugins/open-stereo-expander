@@ -1,6 +1,7 @@
 use crate::expander::{band_gain, resonance_to_q, Listen, MOD_RANGE};
-use crate::presets::{current, PRESETS};
-use crate::{ExpanderParams, Shared};
+use crate::presets::{current, KEPT, PRESETS};
+use crate::user_presets::{Factory, PresetMenu};
+use crate::{ExpanderParams, ExpanderPlugin, Shared};
 use nice_plug::{context::gui::GuiContext, editor::dpi::LogicalSize, prelude::*};
 use egui::{
     self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Vec2,
@@ -91,6 +92,7 @@ pub fn create(
         RepaintNotifier::new(),
         EguiNiceSettings::new().with_resize_hint(ResizeHint::resizable().with_min_logical_size(MIN_SIZE)),
         ExpanderEditor {
+            presets: PresetMenu::new(ExpanderPlugin::NAME, ExpanderPlugin::CLAP_ID, &KEPT, params.user_preset.clone()),
             params,
             shared,
             gui: None,
@@ -105,6 +107,8 @@ pub struct ExpanderEditor {
     /// Only set while the window is open.
     gui: Option<GuiContext>,
     state: State,
+    /// The preset menu, with the user presets (ADR 0016).
+    presets: PresetMenu,
 }
 
 impl NiceEguiApp for ExpanderEditor {
@@ -120,6 +124,7 @@ impl NiceEguiApp for ExpanderEditor {
         style.visuals.selection.bg_fill = ACCENT.gamma_multiply(0.6);
         ctx.set_global_style(style);
         self.gui = Some(gui);
+        self.presets.refresh();
         Ok(())
     }
 
@@ -132,7 +137,7 @@ impl NiceEguiApp for ExpanderEditor {
             return;
         };
         let setter = &gui.param_setter();
-        let (params, shared, state) = (&*self.params, &*self.shared, &mut self.state);
+        let (params, shared, state, presets) = (&*self.params, &*self.shared, &mut self.state, &mut self.presets);
 
         ui.ctx().request_repaint();
         let dt = ui.input(|i| i.stable_dt).min(0.1);
@@ -142,7 +147,7 @@ impl NiceEguiApp for ExpanderEditor {
             .min_size(Vec2::new(MIN_SIZE.width, MIN_SIZE.height))
             .show(ui, |ui| {
                 egui::Frame::default().inner_margin(10.0).show(ui, |ui| {
-                    top_bar(ui, gui, setter, params, state);
+                    top_bar(ui, gui, setter, params, state, presets);
                     ui.add_space(6.0);
                     knobs(ui, setter, params);
                     ui.add_space(8.0);
@@ -170,7 +175,14 @@ fn set<P: Param>(setter: &ParamSetter, param: &P, value: P::Plain) {
     setter.end_set_parameter(param);
 }
 
-fn top_bar(ui: &mut egui::Ui, gui: &GuiContext, setter: &ParamSetter, params: &ExpanderParams, state: &mut State) {
+fn top_bar(
+    ui: &mut egui::Ui,
+    gui: &GuiContext,
+    setter: &ParamSetter,
+    params: &ExpanderParams,
+    state: &mut State,
+    presets: &mut PresetMenu,
+) {
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("OPEN STEREO EXPANDER")
@@ -180,18 +192,11 @@ fn top_bar(ui: &mut egui::Ui, gui: &GuiContext, setter: &ParamSetter, params: &E
         );
         ui.add_space(16.0);
         ui.label(RichText::new("PRESET").color(LABEL));
-        let selected = current(params);
-        egui::ComboBox::from_id_salt("preset")
-            .width(150.0)
-            .selected_text(selected.map_or("Custom", |p| p.name))
-            .show_ui(ui, |ui| {
-                for preset in &PRESETS {
-                    let is = selected.is_some_and(|p| p.name == preset.name);
-                    if ui.selectable_label(is, preset.name).on_hover_text(preset.description).clicked() {
-                        preset.apply(params, gui);
-                    }
-                }
-            });
+        let factory: Vec<Factory> = PRESETS.iter().map(|p| Factory { name: p.name, description: p.description }).collect();
+        let selected = current(params).and_then(|c| PRESETS.iter().position(|p| p.name == c.name));
+        if let Some(preset) = presets.ui(ui, params, gui, &factory, selected).and_then(|i| PRESETS.get(i)) {
+            preset.apply(params, gui);
+        }
         ui.add_space(12.0);
         if ui
             .button("⟲ Reset")
