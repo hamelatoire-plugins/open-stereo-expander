@@ -17,7 +17,8 @@ Check changes to the editor in a host or the standalone, since the tests only co
 - **The mono fold-down never changes:** the expander only adds to and scales the side, so `(L+R)/2` of the output equals that of the input (ADR 0003). `the_mono_sum_is_untouched_at_any_setting` checks it; keep it passing.
 - **Real-time safe `process`:** the expander and the meters run on the audio thread (ADR 0004). Allocate every buffer when the plugin is created or the sample rate is set, and never lock there. `assert_process_allocs` fails debug builds that allocate in `process`, so test with a debug build after touching that path.
 - **The meters show the stereo result:** the listen mode only changes what leaves the plugin (ADR 0005).
-- **Saved identities are permanent:** hosts save the parameter `#[id]`s, the `Listen` variant `#[id]`s, `CLAP_ID`, `VST3_CLASS_ID`, the AU's manufacturer and subtype codes in `au/CMakeLists.txt` (ADR 0009), the installer's `AppId` (ADR 0008) and the macOS package identifiers (ADR 0012). Renaming one breaks every saved session or install, so add new ones beside the old ones.
+- **Saved identities are permanent:** hosts save the parameter `#[id]`s, the `Listen` variant `#[id]`s, the `user-preset` persist key, `CLAP_ID`, `VST3_CLASS_ID`, the AU's manufacturer and subtype codes in `au/CMakeLists.txt` (ADR 0009), the installer's `AppId` (ADR 0008) and the macOS package identifiers (ADR 0012). User preset files also store `CLAP_ID` and sit in a folder named after `Plugin::NAME` (ADR 0013). Renaming any of them breaks saved sessions, installs or presets, so add new ones beside the old ones.
+- **User presets stay off the audio thread:** `src/user_presets.rs` reads and writes files, so it's only used from the editor (ADR 0013). It's copied unchanged from open-lofi, so a fix there goes into every plugin.
 - **GPL-3.0-or-later:** the project's licence (ADR 0002). A new dependency needs a GPL-compatible licence.
 
 ## Pull requests

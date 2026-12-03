@@ -1,11 +1,12 @@
 use nice_plug::prelude::*;
 use nice_plug_egui::EguiEditorState;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 mod editor;
 pub mod expander;
 pub mod presets;
+pub mod user_presets;
 
 use expander::{resonance_to_q, Expander, Listen, Settings, StereoMeter, MAX_DELAY_MS};
 
@@ -72,6 +73,11 @@ pub struct ExpanderParams {
     /// What leaves the plugin: the result in stereo, its mono fold-down or its side.
     #[id = "listen"]
     pub listen: EnumParam<Listen>,
+
+    /// The user preset last loaded or saved, so the menu still shows it after the editor or
+    /// the project is reopened (ADR 0016).
+    #[persist = "user-preset"]
+    pub user_preset: Arc<RwLock<String>>,
 }
 
 fn percent(name: &str, default: f32, max: f32) -> FloatParam {
@@ -124,6 +130,7 @@ impl Default for ExpanderParams {
             .with_value_to_string(formatters::v2s_f32_gain_to_db(2))
             .with_string_to_value(formatters::s2v_f32_gain_to_db()),
             listen: EnumParam::new("Listen", Listen::Stereo),
+            user_preset: Arc::new(RwLock::new(String::new())),
         }
     }
 }

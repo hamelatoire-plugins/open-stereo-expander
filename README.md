@@ -18,6 +18,11 @@ into the side, so it works on mono sources too, and it never changes the mono fo
 - **Factory presets**, from Gentle Spread and Mono-Safe Lift (only widens above 600 Hz) to Haas
   Spread, Wide Pads and Extra Wide. They leave the output and listen mode where they are, and
   the menu shows a preset's name until a knob moves.
+- **User presets:** save the current settings under a name, load them from the same menu and
+  delete them. Each is a JSON file in `Documents\Hamelatoire\Open Stereo Expander\Presets` (on
+  Linux, `~/Documents/Hamelatoire/Open Stereo Expander/Presets`; on macOS,
+  `~/Library/Audio/Presets/Hamelatoire/Open Stereo Expander/Presets`), so you can copy or share
+  them. The editor's Folder button opens it. See ADR 0013.
 - Peak meters for the input and the output, with the highest level so far, and a **width** meter
   (side energy over mid energy) before and after.
 - Takes a stereo or a mono input, with a stereo output.
@@ -135,7 +140,9 @@ The tests feed synthetic signals to the expander and check that the mono sum is 
 setting, that no depth and full width pass the input through, that a mono tone in the band comes
 out wide and one outside it stays mono, and that the depth scales the added side. They also check
 the filters, the delay line, the listen modes and the width meter, and that every preset names
-real parameters in range, is recognised once applied, and leaves the mono sum untouched.
+real parameters in range, is recognised once applied, and leaves the mono sum untouched. The user preset
+tests check that a preset round-trips through its file, that unknown and missing parameters are
+handled, that bad files are skipped and that names are made safe for the file system.
 
 ## Releases
 
