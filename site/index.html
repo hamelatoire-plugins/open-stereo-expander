@@ -161,7 +161,26 @@
                    href="https://github.com/hamelatoire-plugins/open-stereo-expander/releases/latest/download/open-stereo-expander-plugins-linux.zip">
                   <strong>VST3 and CLAP</strong><span>open-stereo-expander-plugins-linux.zip</span></a>
               </li>
+              <li>
+                <a data-asset-pattern="-linux-amd64\.deb$"
+                   href="https://github.com/hamelatoire-plugins/open-stereo-expander/releases/latest">
+                  <strong>Debian and Ubuntu package</strong><span>.deb, installed system-wide</span></a>
+              </li>
+              <li>
+                <a data-asset-pattern="-linux-x86_64\.rpm$"
+                   href="https://github.com/hamelatoire-plugins/open-stereo-expander/releases/latest">
+                  <strong>Fedora package</strong><span>.rpm, installed system-wide</span></a>
+              </li>
+              <li>
+                <a data-asset-pattern="-linux-x86_64\.pkg\.tar\.zst$"
+                   href="https://github.com/hamelatoire-plugins/open-stereo-expander/releases/latest">
+                  <strong>Arch package</strong><span>.pkg.tar.zst, installed system-wide</span></a>
+              </li>
             </ul>
+            <p>Install a package with <code>sudo apt install ./&lt;file&gt;.deb</code>,
+              <code>sudo dnf install ./&lt;file&gt;.rpm</code> or
+              <code>sudo pacman -U ./&lt;file&gt;.pkg.tar.zst</code>. Packages go to
+              <code>/usr/lib/vst3</code> and <code>/usr/lib/clap</code>, where hosts look by default.</p>
           </div>
         </div>
 
